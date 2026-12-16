@@ -116,9 +116,11 @@ export function createBackup(raw: string, reason: BackupReason): BackupWriteResu
 let pendingRaw: string | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let errorHandler: ((message: string) => void) | null = null;
+let autoBackupHandler: ((raw: string) => void) | null = null;
 let lastErrorAt = 0;
 
 export function onBackupError(handler: (message: string) => void): void { errorHandler = handler; }
+export function onAutoBackup(handler: (raw: string) => void): void { autoBackupHandler = handler; }
 
 function report(message: string): void {
   if (Date.now() - lastErrorAt < 4000) return;
@@ -139,8 +141,10 @@ export function flushAutoBackup(): void {
   const raw = pendingRaw;
   pendingRaw = null;
   if (!raw) return;
-  try { createBackup(raw, "auto"); }
+  let written = false;
+  try { written = !createBackup(raw, "auto").duplicate; }
   catch { report("自动备份失败，任务数据已正常保存。请检查浏览器存储空间。"); }
+  if (written) autoBackupHandler?.(raw);
 }
 
 export function scheduleAutoBackup(raw: string): void {

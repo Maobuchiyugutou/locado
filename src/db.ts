@@ -8,7 +8,6 @@ import type {
   Filter,
   FocusRecord,
   Habit,
-  Priority,
   Project,
   Snapshot,
   Subtask,
@@ -17,6 +16,7 @@ import type {
 } from "./types";
 import { defaultSnapshot, INBOX_ID } from "./seed.ts";
 import { normalizeRecurrence } from "./recurrence.ts";
+import { canonicalPriority } from "./priority.ts";
 import { createSafetyBackup, scheduleAutoBackup } from "./backups.ts";
 import { CURRENT_SCHEMA_VERSION, migrateSnapshotRecord, UnsupportedSchemaVersionError } from "./migrations.ts";
 
@@ -74,12 +74,6 @@ function asTime(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string" && v.trim()) { const t = Date.parse(v); return Number.isNaN(t) ? null : t; }
   return null;
-}
-function asPriority(v: unknown): Priority {
-  if (v === 5) return 5;
-  if (v === 3) return 3;
-  if (v === 1) return 1;
-  return 0;
 }
 function uniqueTags(v: unknown, valid: Set<string>): { list: string[]; dropped: number } {
   const list: string[] = [];
@@ -251,9 +245,11 @@ export function normalizeSnapshot(raw: unknown): NormalizeResult {
       projectId,
       title: asString(x.title),
       note: asString(x.note),
-      priority: asPriority(x.priority),
-      important: typeof x.important === "boolean" ? x.important : undefined,
-      urgent: typeof x.urgent === "boolean" ? x.urgent : undefined,
+      priority: canonicalPriority(
+        x.priority,
+        typeof x.important === "boolean" ? x.important : undefined,
+        typeof x.urgent === "boolean" ? x.urgent : undefined,
+      ),
       completed,
       completedAt: completed ? (asTime(x.completedAt) ?? Date.now()) : null,
       dueDate: asTime(x.dueDate),

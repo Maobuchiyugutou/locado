@@ -1,5 +1,38 @@
 import { isTauri } from "@tauri-apps/api/core";
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
+
+let deferredInstall: BeforeInstallPromptEvent | null = null;
+
+export function isPWAInstalled(): boolean {
+  return isTauri() || window.matchMedia("(display-mode: standalone)").matches
+    || Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+}
+
+export function setupInstallPrompt(onChange: (available: boolean) => void): void {
+  if (isTauri()) return;
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault();
+    deferredInstall = event as BeforeInstallPromptEvent;
+    onChange(true);
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstall = null;
+    onChange(false);
+  });
+}
+
+export async function promptPWAInstall(): Promise<"accepted" | "dismissed" | "unavailable"> {
+  if (!deferredInstall) return "unavailable";
+  const promptEvent = deferredInstall;
+  deferredInstall = null;
+  await promptEvent.prompt();
+  return (await promptEvent.userChoice).outcome;
+}
+
 // PWA 只在生产构建启用。dev 与 preview 共用 origin,开发时清掉旧 SW 和缓存,
 // 避免改代码后仍拿到生产缓存。原生壳直接加载构建资源,不注册 Service Worker。
 export function setupPWA(onUpdate: () => void = () => {}): void {

@@ -76,7 +76,7 @@ afterEach(() => {
   else delete globalThis.indexedDB;
 });
 
-test("旧快照补默认值并保留显式四象限字段", () => {
+test("旧快照补默认值并把显式四象限字段折算为 priority", () => {
   const { snap, warnings } = normalizeSnapshot({
     projects: [{ id: "inbox", name: "收集箱" }],
     tags: [{ id: "urgent", name: "紧急" }],
@@ -87,14 +87,16 @@ test("旧快照补默认值并保留显式四象限字段", () => {
   });
   const legacy = snap.tasks.find((t) => t.id === "legacy");
   const classified = snap.tasks.find((t) => t.id === "classified");
-  assert.equal(legacy.important, undefined);
-  assert.equal(legacy.urgent, undefined);
+  assert.equal(legacy.priority, 5);
+  assert.equal(Object.hasOwn(legacy, "important"), false);
+  assert.equal(Object.hasOwn(legacy, "urgent"), false);
   assert.deepEqual(legacy.tags, ["urgent"]);
   assert.equal(legacy.completed, false);
   assert.equal(legacy.completedAt, null);
   assert.equal(legacy.recurrence, undefined);
-  assert.equal(classified.important, true);
-  assert.equal(classified.urgent, false);
+  assert.equal(classified.priority, 3);
+  assert.equal(Object.hasOwn(classified, "important"), false);
+  assert.equal(Object.hasOwn(classified, "urgent"), false);
   assert.ok(warnings.some((w) => w.includes("标签引用失效")));
 });
 
@@ -154,12 +156,13 @@ test("本地存储写入、标签删除、番茄幂等和损坏备份", async ()
   const snap = await db.load();
 
   const task = snap.tasks[0];
-  task.important = true;
-  task.urgent = false;
+  task.priority = 3;
   await db.saveTask(task);
   let disk = JSON.parse(storage.getItem(SNAPSHOT_KEY));
-  assert.equal(disk.tasks.find((t) => t.id === task.id).important, true);
-  assert.equal(disk.tasks.find((t) => t.id === task.id).urgent, false);
+  const saved = disk.tasks.find((t) => t.id === task.id);
+  assert.equal(saved.priority, 3);
+  assert.equal(Object.hasOwn(saved, "important"), false);
+  assert.equal(Object.hasOwn(saved, "urgent"), false);
   flushAutoBackup();
   assert.ok(listBackups().some((backup) => backup.valid && backup.reason === "auto"));
 

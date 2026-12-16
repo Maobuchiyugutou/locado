@@ -6,6 +6,7 @@ import {
   createSafetyBackup,
   flushAutoBackup,
   listBackups,
+  onAutoBackup,
   onBackupError,
   readBackupSnapshot,
   scheduleAutoBackup,
@@ -104,4 +105,21 @@ test("同一毫秒创建的备份仍按真实创建顺序排列", () => {
     ["same-ms-4", "same-ms-3", "same-ms-2", "same-ms-1", "same-ms-0"],
   );
   for (let i = 1; i < backups.length; i++) assert.ok(backups[i - 1].createdAt > backups[i].createdAt);
+});
+
+test("自动备份写入后通知外部备份，重复内容不重复通知", () => {
+  globalThis.localStorage = new MemoryStorage();
+  const received = [];
+  onAutoBackup((value) => received.push(value));
+  try {
+    const value = raw("external-hook");
+    scheduleAutoBackup(value);
+    flushAutoBackup();
+    scheduleAutoBackup(value);
+    flushAutoBackup();
+    createSafetyBackup(value);
+    assert.deepEqual(received, [value]);
+  } finally {
+    onAutoBackup(() => {});
+  }
 });

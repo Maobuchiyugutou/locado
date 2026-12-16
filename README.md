@@ -4,7 +4,7 @@
 
 A local-first task manager for planning, habits, and focused work. Capture tasks in natural language, organize them your way, and work offline with an installable PWA—no account, tracking, or backend required.
 
-[![CI](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml)
+[![CI](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml/badge.svg)](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml)
 [![Online demo](https://img.shields.io/badge/online_demo-open_now-c15f3c?logo=githubpages)](https://maobuchiyugutou.github.io/locado/)
 [![Version](https://img.shields.io/github/v/tag/Maobuchiyugutou/locado?sort=semver&label=version)](https://github.com/Maobuchiyugutou/locado/tags)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -20,11 +20,11 @@ A local-first task manager for planning, habits, and focused work. Capture tasks
 
 - **Natural-language Quick Add**: turn one sentence into a task with dates, times, projects, tags, priority, reminders, and recurrence. Review every parsed field before saving.
 - **Flexible organization**: manage projects, subtasks, notes, pins, and recurring tasks with daily, weekly, monthly, yearly, or after-completion rules.
-- **Purposeful views**: plan with Today, Next 7 Days, calendar, custom filters, and a drag-and-drop Eisenhower matrix.
+- **Purposeful views**: plan with Today, Next 7 Days, calendar, custom filters, a drag-and-drop Eisenhower matrix, and global search across titles, notes, and subtasks.
 - **Habits and focus**: track daily habits and run task-linked Pomodoro sessions that survive reloads.
-- **Local-first PWA**: work offline with light/dark themes, keyboard navigation, and no account or telemetry.
+- **Local-first PWA**: work offline with in-app install guidance, Today/Plan/Habits/Focus/My mobile navigation, light/dark themes, keyboard navigation, and no account or telemetry.
 - **On-device usage statistics**: review active days, task completion, Quick Add parsing quality, and 30-day activity using daily counts only—never task content.
-- **Portable data**: import TickTick CSV, export JSON, and restore from five rotating local backups with previews.
+- **Portable data**: import TickTick CSV, export JSON, restore from five rotating local backups with previews, and optionally write the latest snapshot to a chosen local folder.
 
 ## Quick start
 
@@ -63,7 +63,7 @@ Keep the terminal open and press `Ctrl+C` to stop. These launchers run the Web/P
 
 Locado stores data in the browser or Tauri WebView's `localStorage`. Task data is never uploaded to a server.
 
-- Export an independent JSON backup regularly via **Import / Export**. The five automatic backups use the same local storage and do not replace an exported copy.
+- Export an independent JSON backup regularly via **My → Data & backups**. The five on-device automatic backups use the same local storage and do not replace an independent copy. Alternatively, choose a local folder for timestamped, read-back-verified JSON snapshots with five-file rotation. Browser folder backups require the File System Access API; use JSON export when it is unavailable. Backups are unencrypted JSON and may leave the device if you choose a cloud-synchronized folder.
 - When running locally, keep using `http://localhost:1420`. Browser data is isolated by origin, so changing the hostname or port will use a different data store. Export before clearing site data or switching browsers.
 - Browser/PWA and desktop data are stored separately; migrate between them with JSON export and import.
 - Reminders are checked only while Locado is running. Closing the app stops reminder checks; there is no background notification service.

@@ -69,6 +69,49 @@ test("无版本号的旧快照升级到当前版本并保留历史字段", () =>
   assert.doesNotThrow(() => assertSnapshotImport(legacy));
 });
 
+test("v2 迁移按旧回退语义折算 priority 并删除四象限字段", () => {
+  const result = migrateSnapshotRecord({
+    schemaVersion: 2,
+    tasks: [
+      { id: "both", priority: 0, important: true, urgent: true },
+      { id: "neither", priority: 5, important: false, urgent: false },
+      { id: "important-only", priority: 5, important: false },
+      { id: "urgent-only", priority: 1, urgent: false },
+      { id: "fallback", priority: 3 },
+      { id: "nonboolean", priority: 5, important: "yes", urgent: null },
+    ],
+  });
+  assert.equal(CURRENT_SCHEMA_VERSION, 3);
+  assert.equal(result.sourceVersion, 2);
+  assert.equal(result.migrated, true);
+  assert.equal(result.data.schemaVersion, 3);
+  assert.deepEqual(result.data.tasks.map((task) => task.priority), [5, 0, 1, 0, 3, 5]);
+  for (const task of result.data.tasks) {
+    assert.equal(Object.hasOwn(task, "important"), false);
+    assert.equal(Object.hasOwn(task, "urgent"), false);
+  }
+});
+
+test("v3 手工导入同样规整冲突字段且不误报迁移", () => {
+  const result = normalizeSnapshot({
+    schemaVersion: 3,
+    projects: [{ id: "inbox" }],
+    tags: [],
+    tasks: [
+      { id: "conflict", priority: 5, important: false, urgent: false },
+      { id: "partial", priority: 1, important: true },
+      { id: "fallback", priority: 3 },
+    ],
+  });
+  assert.equal(result.sourceVersion, 3);
+  assert.equal(result.migrated, false);
+  assert.deepEqual(result.snap.tasks.map((task) => task.priority), [0, 5, 3]);
+  for (const task of result.snap.tasks) {
+    assert.equal(Object.hasOwn(task, "important"), false);
+    assert.equal(Object.hasOwn(task, "urgent"), false);
+  }
+});
+
 test("当前版本不会重复迁移，未来版本明确拒绝", () => {
   const current = { ...legacySnapshot(), schemaVersion: CURRENT_SCHEMA_VERSION };
   const result = migrateSnapshotRecord(current);

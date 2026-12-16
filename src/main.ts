@@ -7,14 +7,17 @@ import {
   requestPermission as requestNativeNotificationPermission,
   sendNotification,
 } from "@tauri-apps/plugin-notification";
-import { flushAutoBackup, listBackups, onBackupError, readBackupSnapshot } from "./backups";
+import { flushAutoBackup, listBackups, onAutoBackup, onBackupError, readBackupSnapshot } from "./backups";
 import { assertSnapshotImport, getDB, normalizeSnapshot, onStorageError, SNAPSHOT_KEY, uid } from "./db";
-import { INBOX_ID } from "./seed";
+import { INBOX_ID, SAMPLE_IDS } from "./seed";
+import { chooseExternalBackupFolder, disableExternalBackup, getExternalBackupStatus, isExternalBackupSupported, writeExternalBackup } from "./external-backup";
 import { FOCUS_STORAGE_KEY, focusRecordId, idleFocus, parseFocusState, serializeFocusState, type FocusState } from "./focus";
 import { importFromTickTickCsv } from "./importers";
 import { applyQuickAddCorrections, parseTask, resolveQuickAddMetadata, type ParsedTask } from "./nlp";
-import { setupPWA } from "./pwa";
+import { isPWAInstalled, promptPWAInstall, setupInstallPrompt, setupPWA } from "./pwa";
 import { nextRecurringDue, normalizeRecurrence, planRecurringToggle, recurrenceSummary } from "./recurrence";
+import { isImportantPriority, isUrgentPriority, priorityForQuadrant } from "./priority";
+import { quickAddSignature, removeSampleData } from "./task-rules";
 import { clearUsage, readUsage, recordUsage, summarizeUsage } from "./usage";
 import { isOverdue, matchesRule, matchView as matchViewWithFilters, sortTasks, startOfToday } from "./view-rules";
 import { CURRENT_SCHEMA_VERSION, UnsupportedSchemaVersionError } from "./migrations";
@@ -35,6 +38,7 @@ const db = getDB();
 let snap: Snapshot = { schemaVersion: CURRENT_SCHEMA_VERSION, projects: [], tags: [], tasks: [], filters: [], habits: [], focusRecords: [] };
 let view = "smart:today";
 let selectedId: string | null = null;
+let sidebarOpen = false;
 let calMonth = firstOfMonth(new Date());
 
 /* ============ 工具 ============ */
@@ -79,6 +83,10 @@ const ICONS: Record<string, string> = {
   bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21a2 2 0 0 0 4 0",
   pin: "M12 17v5M9 10.76V7a3 3 0 0 1 6 0v3.76M5 9h14l-2 5H7L5 9Z",
   chart: "M4 20V10m6 10V4m6 16v-7m4 7H2",
+  search: "M21 21l-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
+  download: "M12 3v12M7 10l5 5 5-5M5 21h14",
+  menu: "M4 6h16M4 12h16M4 18h16",
+  user: "M20 21a8 8 0 0 0-16 0M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10Z",
 };
 
 function icon(name: string, className = ""): HTMLElement {
@@ -223,8 +231,8 @@ const QUADRANTS = [
   { important: false, urgent: true, title: "紧急不重要", sub: "可委托", color: "var(--p-low)" },
   { important: false, urgent: false, title: "不重要不紧急", sub: "少做", color: "var(--p-none)" },
 ];
-function isImportant(t: Task): boolean { return t.important ?? (t.priority === 5 || t.priority === 3); }
-function isUrgent(t: Task): boolean { return t.urgent ?? (t.priority === 5 || t.priority === 1); }
+function isImportant(t: Task): boolean { return isImportantPriority(t.priority); }
+function isUrgent(t: Task): boolean { return isUrgentPriority(t.priority); }
 let dragTaskId: string | null = null;
 
 function matchView(t: Task, v: string): boolean { return matchViewWithFilters(t, v, snap.filters); }
@@ -292,6 +300,21 @@ function viewName(v: string): string {
   return "任务";
 }
 
+function setSidebarOpen(open: boolean): void {
+  sidebarOpen = open;
+  const mobile = window.matchMedia("(max-width: 640px)").matches;
+  document.querySelector(".layout")?.classList.toggle("nav-open", mobile && open);
+  const sidebar = document.querySelector<HTMLElement>("#sidebar");
+  if (sidebar) sidebar.inert = mobile && !open;
+  document.querySelector("#menu-btn")?.setAttribute("aria-expanded", String(mobile && open));
+}
+
+function setView(next: string): void {
+  view = next;
+  setSidebarOpen(false);
+  render();
+}
+
 /* ============ 侧边栏 ============ */
 function renderSidebar(): void {
   const bar = $("#sidebar");
@@ -333,10 +356,9 @@ function renderSidebar(): void {
 
   const tray = el("div", { class: "tray" });
   for (const [id, ico, label] of [["habits", "flame", "习惯"], ["focus", "clock", "专注"], ["smart:completed", "check-circle", "已完成"]] as [string, string, string][]) {
-    tray.append(el("button", { class: "tray-btn" + (view === id ? " active" : ""), title: label, onClick: () => { view = id; render(); } }, icon(ico)));
+    tray.append(el("button", { class: "tray-btn" + (view === id ? " active" : ""), type: "button", title: label, "aria-label": label, onClick: () => setView(id) }, icon(ico), el("span", { class: "tray-label" }, label)));
   }
-  tray.append(el("button", { class: "tray-btn", title: "使用统计", onClick: openUsageModal }, icon("chart")));
-  tray.append(el("button", { class: "tray-btn", title: "导入 / 导出", onClick: openDataModal }, icon("sync")));
+  tray.append(el("button", { class: "tray-btn", type: "button", title: "我的", "aria-label": "我的", onClick: (ev: Event) => { setSidebarOpen(false); openMyModal(ev); } }, icon("user"), el("span", { class: "tray-label" }, "我的")));
   bar.append(el("div", { class: "sidebar-foot" }, tray));
 }
 
@@ -371,11 +393,40 @@ function navItem(o: { id: string; ico?: string; dot?: string; label: string; cou
     class: "nav-select",
     type: "button",
     "aria-current": view === o.id ? "page" : null,
-    onClick: () => { view = o.id; render(); },
+    onClick: () => setView(o.id),
   }, ...kids));
   if (o.onEdit) wrap.append(el("button", { class: "del", type: "button", title: `编辑${o.label}`, onClick: o.onEdit }, "✎"));
   if (o.onDel) wrap.append(el("button", { class: "del", type: "button", title: `删除${o.label}`, onClick: o.onDel }, "×"));
   return wrap;
+}
+
+function mobileTabs(): HTMLElement {
+  const nav = el("nav", { class: "mobile-tabs", "aria-label": "核心功能" });
+  const planActive = view === "smart:next7" || view === "smart:all" || view === "calendar" || view === "matrix"
+    || view.startsWith("project:") || view.startsWith("tag:") || view.startsWith("filter:");
+  const tabs: [string, string, string, boolean][] = [
+    ["smart:today", "sun", "今天", view === "smart:today"],
+    ["smart:next7", "calendar-week", "计划", planActive],
+    ["habits", "flame", "习惯", view === "habits"],
+    ["focus", "clock", "专注", view === "focus"],
+  ];
+  for (const [id, ico, label, active] of tabs) {
+    nav.append(el("button", { class: "mobile-tab" + (active ? " active" : ""), type: "button", "aria-current": active ? "page" : null, onClick: () => setView(id) }, icon(ico), el("span", {}, label)));
+  }
+  nav.append(el("button", { class: "mobile-tab", type: "button", title: "我的", onClick: openMyModal }, icon("user"), el("span", {}, "我的")));
+  return nav;
+}
+
+function todayOverview(): HTMLElement {
+  const today = dayKey(new Date());
+  const completed = snap.habits.filter((habit) => habit.checkins.includes(today)).length;
+  const habitText = snap.habits.length ? `${completed}/${snap.habits.length} 已打卡` : "尚未设置习惯";
+  const focusText = focus.mode === "idle" ? "开始一个番茄钟" : `${focus.mode === "work" ? "专注" : "休息"} ${fmt(focus.remaining)}`;
+  return el("div", { class: "today-overview" },
+    el("button", { class: "overview-card", type: "button", onClick: () => setView("habits") },
+      icon("flame"), el("span", { class: "overview-copy" }, el("strong", {}, "今日习惯"), el("span", {}, habitText))),
+    el("button", { class: "overview-card", type: "button", onClick: () => setView("focus") },
+      icon("clock"), el("span", { class: "overview-copy" }, el("strong", {}, "当前专注"), el("span", {}, focusText))));
 }
 
 /* ============ 主区 ============ */
@@ -394,6 +445,7 @@ function renderMain(): void {
   $("#view-sub").textContent = view === "smart:completed" ? "" : `${activeCount(view)} 个任务`;
 
   const inner = el("div", { class: "list-inner" });
+  if (view === "smart:today") inner.append(todayOverview());
   const items = snap.tasks.filter((t) => matchView(t, view));
   if (view === "smart:completed") items.sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0));
   else sortForView(view, items);
@@ -596,8 +648,8 @@ function renderMatrix(list: HTMLElement): void {
       if (!dragTaskId) return;
       const t = snap.tasks.find((x) => x.id === dragTaskId); dragTaskId = null;
       if (t && (isImportant(t) !== q.important || isUrgent(t) !== q.urgent)) {
-        t.important = q.important;
-        t.urgent = q.urgent;
+        t.priority = priorityForQuadrant(q.important, q.urgent);
+        noteQuickAddPostEdit(t);
         t.updatedAt = Date.now();
         if (!(await persist(() => db.updateTask(t)))) return;
       }
@@ -635,7 +687,10 @@ function habitCard(h: Habit): HTMLElement {
     const d = new Date(); d.setDate(d.getDate() - i);
     const key = dayKey(d);
     const on = h.checkins.includes(key);
-    const cell = el("button", { class: "hb-day" + (on ? " on" : "") + (i === 0 ? " today" : ""), type: "button", "aria-pressed": String(on), title: `${d.getMonth() + 1}/${d.getDate()} · ${on ? "已打卡,点击取消" : "点击打卡"}`, style: on ? `background:${h.color};border-color:${h.color};color:#fff` : "" }, String(d.getDate()));
+    const weekday = ["日", "一", "二", "三", "四", "五", "六"][d.getDay()];
+    const action = on ? "已打卡,点击取消" : "点击打卡";
+    const cell = el("button", { class: "hb-day" + (on ? " on" : "") + (i === 0 ? " today" : ""), type: "button", "aria-pressed": String(on), "aria-label": `${d.getMonth() + 1}/${d.getDate()} 周${weekday} · ${action}`, title: `${d.getMonth() + 1}/${d.getDate()} 周${weekday} · ${action}`, style: on ? `background:${h.color};border-color:${h.color};color:#fff` : "" },
+      el("span", { class: "hb-weekday" }, `周${weekday}`), el("span", { class: "hb-date" }, String(d.getDate())));
     cell.addEventListener("click", () => toggleCheckin(h, key));
     strip.append(cell);
   }
@@ -719,6 +774,7 @@ function applyTime(t: Task, val: string): void {
   t.dueDate = base.getTime(); t.hasTime = true;
 }
 let notificationWarningShown = false;
+let externalBackupWarningShown = false;
 function warnNotification(message = "系统通知权限未开启，将仅显示应用内提醒。"): void {
   if (notificationWarningShown) return;
   notificationWarningShown = true;
@@ -1046,8 +1102,8 @@ function detailContent(t: Task, id: string): HTMLElement {
   });
   const quadRow = el("div", { class: "chk-row" });
   quadRow.append(
-    toggleChip("重要", isImportant(t), (v) => { t.important = v; save(t); }),
-    toggleChip("紧急", isUrgent(t), (v) => { t.urgent = v; save(t); }),
+    toggleChip("重要", isImportant(t), (v) => { t.priority = priorityForQuadrant(v, isUrgent(t)); save(t); }),
+    toggleChip("紧急", isUrgent(t), (v) => { t.priority = priorityForQuadrant(isImportant(t), v); save(t); }),
   );
 
   const date = el("input", { class: "date-input", type: "date", value: toDateInput(t.dueDate) }) as HTMLInputElement;
@@ -1098,7 +1154,8 @@ function detailContent(t: Task, id: string): HTMLElement {
     field("四象限", quadRow),
     field("日期与时间", el("div", { class: "dt-row" }, date, time)),
     field("重复", recurrenceEditor(t, id)),
-    field("提醒", remindSel.el),
+    field("提醒", el("div", { class: "reminder-control" }, remindSel.el,
+      el("div", { class: "field-hint" }, "仅在 Locado 运行时检查提醒；关闭应用后不会通知，重新打开会补记遗漏提醒。"))),
     field("清单", sel.el),
     snap.tags.length ? field("标签", tagWrap) : el("div"),
     field("子任务", el("div", {}, subWrap, addSub)),
@@ -1180,6 +1237,7 @@ function flushPersistence(): void {
 }
 
 function queueSave(t: Task): void {
+  noteQuickAddPostEdit(t);
   t.updatedAt = Date.now();
   pendingSaves.set(t.id, t);
   if (saveTimer != null) clearTimeout(saveTimer);
@@ -1187,6 +1245,7 @@ function queueSave(t: Task): void {
 }
 
 async function save(t: Task, rerender = true): Promise<void> {
+  noteQuickAddPostEdit(t);
   t.updatedAt = Date.now();
   pendingSaves.delete(t.id);
   if (!(await persist(() => db.updateTask(t)))) return;
@@ -1212,6 +1271,24 @@ async function toggleDone(t: Task): Promise<void> {
     togglingTasks.delete(t.id);
   }
 }
+const recentQuickAdds = new Map<string, { trackedAt: number; signature: string; counted: boolean }>();
+const QUICK_ADD_REVIEW_WINDOW = 30 * 60 * 1000;
+
+function trackQuickAdd(task: Task): void {
+  const now = Date.now();
+  for (const [id, item] of recentQuickAdds) if (now - item.trackedAt > QUICK_ADD_REVIEW_WINDOW) recentQuickAdds.delete(id);
+  recentQuickAdds.set(task.id, { trackedAt: now, signature: quickAddSignature(task), counted: false });
+}
+
+function noteQuickAddPostEdit(task: Task): void {
+  const tracked = recentQuickAdds.get(task.id);
+  if (!tracked || tracked.counted) return;
+  if (Date.now() - tracked.trackedAt > QUICK_ADD_REVIEW_WINDOW) { recentQuickAdds.delete(task.id); return; }
+  if (quickAddSignature(task) === tracked.signature) return;
+  tracked.counted = true;
+  recordUsage({ type: "quick-add-post-edit" });
+}
+
 async function addTask(title: string, corrected?: ParsedTask, skipDateDefault = false, quickAddClean = true): Promise<void> {
   const raw = title.trim(); if (!raw) return;
   const parsed = corrected ?? parseTask(raw);
@@ -1235,13 +1312,20 @@ async function addTask(title: string, corrected?: ParsedTask, skipDateDefault = 
   if (!(await persist(() => db.saveTask(t)))) return;
   recordUsage({ type: "create" });
   recordUsage({ type: "quick-add", clean: quickAddClean });
+  trackQuickAdd(t);
   if (t.reminderMinutesBefore != null) ensureNotifyPermission();
   render();
   const notices: string[] = [];
   if (metadata.missingProject) notices.push(`未找到清单「${metadata.missingProject}」，已放入收集箱`);
   if (metadata.missingTags.length) notices.push(`未找到标签：${metadata.missingTags.join("、")}`);
   if (!visibleInCurrentView) notices.push(`已创建「${t.title || "无标题"}」，但它不符合当前筛选条件`);
-  if (notices.length) toast(notices.join("；"), { ms: 8000 });
+  if (notices.length) toast(notices.join("；"), {
+    ms: 10000,
+    action: visibleInCurrentView ? undefined : {
+      label: "查看",
+      run: () => { setView("smart:all"); openDetail(t.id); },
+    },
+  });
 }
 async function removeTask(id: string): Promise<void> {
   const t = snap.tasks.find((x) => x.id === id);
@@ -1585,6 +1669,152 @@ async function restoreWithProtection(data: Record<string, unknown>): Promise<{ s
   return { snap: restored, warnings };
 }
 
+function openSearchModal(ev?: Event): void {
+  recordUsage({ type: "search-open" });
+  const trigger = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
+  const input = el("input", { class: "search-input", type: "search", placeholder: "搜索标题、备注或子任务", "aria-label": "搜索任务" }) as HTMLInputElement;
+  const results = el("div", { class: "search-results" });
+  const renderResults = () => {
+    const query = input.value.trim().toLocaleLowerCase();
+    results.innerHTML = "";
+    if (!query) { results.append(el("div", { class: "hint" }, "输入关键词，搜索所有未完成和已完成的任务。")); return; }
+    const matches = snap.tasks.filter((t) => [t.title, t.note, ...t.subtasks.map((s) => s.title)].join("\n").toLocaleLowerCase().includes(query));
+    if (!matches.length) { results.append(el("div", { class: "empty" }, "没有匹配的任务")); return; }
+    for (const t of matches.slice(0, 50)) {
+      const project = snap.projects.find((p) => p.id === t.projectId)?.name ?? "收集箱";
+      results.append(el("button", { class: "search-result", type: "button", onClick: () => {
+        m.close();
+        setView(t.completed ? "smart:completed" : "smart:all");
+        openDetail(t.id);
+      } },
+        el("span", { class: "search-result-title" }, t.title || "无标题"),
+        el("span", { class: "search-result-meta" }, `${t.completed ? "已完成" : "未完成"} · ${project}`)));
+    }
+    if (matches.length > 50) results.append(el("div", { class: "hint" }, `共 ${matches.length} 条结果，仅显示前 50 条，请缩小关键词范围。`));
+  };
+  input.addEventListener("input", renderResults);
+  renderResults();
+  const m = modal("搜索任务", el("div", { class: "form search-form" }, input, results), [], undefined, trigger);
+}
+
+function installSteps(): string[] {
+  const ua = navigator.userAgent;
+  const ios = /iPad|iPhone|iPod/.test(ua) || (ua.includes("Mac") && navigator.maxTouchPoints > 1);
+  if (ios) return ["使用 Safari 打开 Locado。", "点击浏览器底部“分享”，选择“添加到主屏幕”。"];
+  if (/Android/.test(ua)) return ["使用 Chrome 或 Edge 打开 Locado。", "打开浏览器菜单，选择“安装应用”或“添加到主屏幕”。"];
+  return ["点击地址栏右侧的安装图标，或打开浏览器菜单选择“安装 Locado”。", "安装后可离线打开，数据仍只保存在当前设备。"];
+}
+
+function openInstallGuide(ev?: Event): void {
+  const trigger = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
+  const steps = el("ol", { class: "install-steps" });
+  for (const step of installSteps()) steps.append(el("li", {}, step));
+  const installBtn = el("button", { class: "btn-primary", type: "button", onClick: async () => {
+    (installBtn as HTMLButtonElement).disabled = true;
+    try {
+      const result = await promptPWAInstall();
+      if (result === "accepted") { recordUsage({ type: "install" }); m.close(); toast("已开始安装 Locado"); }
+      else if (result === "unavailable") toast("当前浏览器未提供一键安装，请按弹窗中的步骤操作。", { ms: 8000 });
+    } catch { toast("未能打开安装窗口，请按弹窗中的步骤手动安装。", { ms: 8000 }); }
+    finally { (installBtn as HTMLButtonElement).disabled = false; }
+  } }, "安装 Locado");
+  const body = el("div", { class: "form" },
+    el("div", { class: "hint" }, "安装后可从桌面或主屏幕直接打开，并支持离线使用。安装不会改变数据的本地存储位置。"),
+    steps);
+  const m = modal("安装 Locado", body, [installBtn], undefined, trigger);
+}
+
+function hasSampleData(): boolean {
+  return snap.tasks.some((t) => SAMPLE_IDS.tasks.includes(t.id))
+    || snap.projects.some((p) => SAMPLE_IDS.projects.includes(p.id))
+    || snap.tags.some((t) => SAMPLE_IDS.tags.includes(t.id))
+    || snap.filters.some((f) => SAMPLE_IDS.filters.includes(f.id))
+    || snap.habits.some((h) => SAMPLE_IDS.habits.includes(h.id));
+}
+
+async function clearSampleData(): Promise<boolean> {
+  if (!(await flushSaves())) { toast("当前修改未保存，已取消清除", { ms: 8000 }); return false; }
+  const projectIds = new Set(SAMPLE_IDS.projects);
+  const tagIds = new Set(SAMPLE_IDS.tags);
+  const cleaned = removeSampleData(snap);
+  if (!(await persist(() => db.replaceAll(cleaned)))) return false;
+  if ((view.startsWith("project:") && projectIds.has(view.slice(8)))
+    || (view.startsWith("tag:") && tagIds.has(view.slice(4)))
+    || (view.startsWith("filter:") && SAMPLE_IDS.filters.includes(view.slice(7)))) view = "smart:today";
+  closeDetail(false);
+  snap = cleaned;
+  render();
+  return true;
+}
+
+function externalBackupControls(): HTMLElement {
+  const status = el("div", { class: "hint" }, "正在读取文件夹备份状态…");
+  const chooseBtn = el("button", { class: "btn-ghost", type: "button" }, "选择备份文件夹") as HTMLButtonElement;
+  const writeBtn = el("button", { class: "btn-primary", type: "button" }, "立即备份") as HTMLButtonElement;
+  const disableBtn = el("button", { class: "text-btn danger", type: "button" }, "停止自动备份") as HTMLButtonElement;
+  const actions = el("div", { class: "backup-actions" }, chooseBtn, writeBtn, disableBtn);
+  const last = el("div", { class: "field-hint" });
+  const wrap = el("div", { class: "external-backup" }, status, last, actions,
+    el("div", { class: "field-hint" }, "备份为未加密 JSON；若选择网盘同步目录，文件可能按该服务规则离开本机。"));
+  const refresh = async () => {
+    try {
+      const current = await getExternalBackupStatus();
+      const location = current.location ? `：${current.location}` : "";
+      status.textContent = current.state === "unsupported"
+        ? "当前浏览器不支持文件夹自动备份，请使用 JSON 导出；桌面版可选择本地文件夹。"
+        : current.state === "disabled"
+          ? "选择文件夹后，每次修改都会写入一份带时间戳的 JSON，并保留最近 5 份。"
+          : current.state === "needs-permission"
+            ? `文件夹授权已失效${location}。点击“授权并立即备份”重新授权。`
+            : `文件夹自动备份已开启${location}。每次写入后读回校验，保留最近 5 份。`;
+      last.textContent = current.lastSuccessAt
+        ? `最近成功：${new Date(current.lastSuccessAt).toLocaleString("zh-CN")} · ${current.lastFile ?? "备份文件"}`
+        : "尚未成功写入独立备份。";
+      chooseBtn.disabled = current.state === "unsupported";
+      chooseBtn.textContent = current.state === "disabled" || current.state === "unsupported" ? "选择备份文件夹" : "更换文件夹";
+      writeBtn.hidden = current.state !== "ready" && current.state !== "needs-permission";
+      writeBtn.textContent = current.state === "needs-permission" ? "授权并立即备份" : "立即备份";
+      disableBtn.hidden = current.state !== "ready" && current.state !== "needs-permission";
+    } catch {
+      status.textContent = "无法读取文件夹备份配置，请检查浏览器存储权限。";
+      chooseBtn.disabled = !isExternalBackupSupported();
+      writeBtn.hidden = true; disableBtn.hidden = true;
+    }
+  };
+  const writeNow = async () => {
+    const result = await writeExternalBackup(JSON.stringify(snap), true);
+    if (result === "written") { externalBackupWarningShown = false; toast("最新数据已写入备份文件夹"); }
+    else if (result === "needs-permission") toast("未获得文件夹写入权限，请重新授权。", { ms: 8000 });
+    await refresh();
+    return result;
+  };
+  chooseBtn.addEventListener("click", () => {
+    void (async () => {
+      chooseBtn.disabled = true;
+      try {
+        const location = await chooseExternalBackupFolder();
+        if (location) {
+          const result = await writeNow();
+          if (result === "written") recordUsage({ type: "backup-configured" });
+          toast(`自动备份文件夹已设置为 ${location}`);
+        }
+      } catch (error) { toast("设置备份文件夹失败：" + ((error as Error)?.message ?? error), { ms: 9000 }); }
+      finally { chooseBtn.disabled = false; await refresh(); }
+    })();
+  });
+  writeBtn.addEventListener("click", () => {
+    void writeNow().catch((error) => toast("备份失败：" + ((error as Error)?.message ?? error), { ms: 9000 }));
+  });
+  disableBtn.addEventListener("click", () => {
+    void disableExternalBackup().then(async () => {
+      toast("已停止文件夹自动备份，已有备份文件仍保留");
+      await refresh();
+    }).catch((error) => toast("停止自动备份失败：" + ((error as Error)?.message ?? error), { ms: 9000 }));
+  });
+  void refresh();
+  return wrap;
+}
+
 function openDataModal(ev?: Event): void {
   const trigger = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
   const exportBtn = el("button", { class: "btn-primary", onClick: () => {
@@ -1644,13 +1874,27 @@ function openDataModal(ev?: Event): void {
     } catch (e) { toast("❌ 导入失败:" + ((e as Error)?.message ?? e), { ms: 9000 }); }
   });
 
+  const sampleSection = hasSampleData() ? field("首次使用", el("div", { class: "sample-clear" },
+    el("button", { class: "btn-ghost", type: "button", onClick: () => {
+      void (async () => {
+        if (!(await confirmModal("清除示例任务、示例习惯和预置清单/标签/筛选器？你的自建内容会保留，原示例清单中的自建任务移到收集箱。操作前会创建保护备份。"))) return;
+        if (!(await clearSampleData())) return;
+        m.close();
+        toast("示例数据已清除，你的自建内容已保留");
+      })();
+    } }, "清除示例数据"),
+    el("div", { class: "field-hint" }, "只移除可识别的预置内容，操作前自动创建保护备份。"))) : el("div");
   const body = el("div", { class: "form" },
-    field("备份", el("div", {}, exportBtn)),
-    field("自动备份（最多 5 份）", backupList),
+    field("手动备份", el("div", { class: "backup-export" }, exportBtn,
+      el("div", { class: "field-hint" }, "JSON 备份可独立保存到其他位置，换浏览器或清理站点数据前请先导出。"))),
+    field("文件夹自动备份", externalBackupControls()),
+    field("本机自动备份（最多 5 份）", el("div", { class: "backup-local" }, backupList,
+      el("div", { class: "field-hint" }, "这些备份仍与任务同处一个存储空间，不能替代独立 JSON 或文件夹备份。"))),
     field("导入 Locado 备份(.json)", jsonInp),
     field("从滴答清单导入(.csv)", csvInp),
-    el("div", { class: "hint" }, "滴答导出方法:滴答清单 → 设置 → 备份与导出 → 导出,得到 CSV 后在此选择。导入为追加,不会覆盖现有任务。"));
-  const m = modal("数据导入 / 导出", body, [], undefined, trigger);
+    el("div", { class: "hint" }, "滴答导出方法:滴答清单 → 设置 → 备份与导出 → 导出,得到 CSV 后在此选择。导入为追加,不会覆盖现有任务。"),
+    sampleSection);
+  const m = modal("数据与备份", body, [], undefined, trigger);
 }
 
 function openUsageModal(ev?: Event): void {
@@ -1676,7 +1920,11 @@ function openUsageModal(ev?: Event): void {
   const quality = el("div", { class: "usage-panel" },
     el("div", { class: "usage-row" }, el("span", {}, "Quick Add 使用次数"), el("strong", {}, String(summary.quickAdds))),
     el("div", { class: "usage-row" }, el("span", {}, "无需修正的识别比例"), el("strong", {}, quickAddRate)),
-    el("div", { class: "usage-row" }, el("span", {}, "JSON 导出次数"), el("strong", {}, String(summary.exports))));
+    el("div", { class: "usage-row" }, el("span", {}, "保存后修正识别字段"), el("strong", {}, String(summary.quickAddPostEdited))),
+    el("div", { class: "usage-row" }, el("span", {}, "搜索使用次数"), el("strong", {}, String(summary.searches))),
+    el("div", { class: "usage-row" }, el("span", {}, "文件夹备份配置次数"), el("strong", {}, String(summary.backupConfigurations))),
+    el("div", { class: "usage-row" }, el("span", {}, "JSON 导出次数"), el("strong", {}, String(summary.exports))),
+    el("div", { class: "usage-row" }, el("span", {}, "安装确认次数"), el("strong", {}, String(summary.installs))));
 
   const chart = el("div", { class: "usage-chart", role: "img", "aria-label": "最近 30 天每天完成的任务数" });
   const maxCompleted = Math.max(1, ...summary.activity.map((day) => day.completed));
@@ -1710,6 +1958,63 @@ function openUsageModal(ev?: Event): void {
   const m = modal("使用统计 · 仅本机", body, [resetBtn], undefined, trigger);
 }
 
+function openMyModal(ev?: Event): void {
+  const trigger = ev?.currentTarget instanceof HTMLElement ? ev.currentTarget : null;
+  const actions = el("div", { class: "my-actions" },
+    el("button", { class: "my-action", type: "button", onClick: () => { m.close(); openUsageModal(); } }, icon("chart"), el("span", {}, "使用统计")),
+    el("button", { class: "my-action", type: "button", title: "数据与备份", onClick: () => { m.close(); openDataModal(); } }, icon("sync"), el("span", {}, "数据与备份")));
+  const install = el("button", { class: "my-action", type: "button", disabled: isPWAInstalled(), onClick: () => { m.close(); openInstallGuide(); } }, icon("download"), el("span", {}, isPWAInstalled() ? "已安装" : "安装应用"));
+  actions.append(install);
+  const capabilities = el("div", { class: "hint" }, "正在读取备份与通知状态…");
+  const body = el("div", { class: "form" },
+    field("当前数据空间", el("div", { class: "hint" }, `${isTauri() ? "桌面端独立数据空间" : window.location.origin}\n不同端口、域名、PWA 与桌面端的数据相互独立，可通过 JSON 迁移。`)),
+    field("功能与数据", actions),
+    field("平台状态", capabilities));
+  const m = modal("我的", body, [], undefined, trigger);
+  void (async () => {
+    let notification = "系统通知：未开启";
+    try {
+      const granted = isTauri() ? await hasNativeNotificationPermission() : "Notification" in window && Notification.permission === "granted";
+      notification = granted ? "系统通知：已开启" : "系统通知：未开启（提醒仅在运行时检查）";
+    } catch { notification = "系统通知：状态不可用（提醒仅在运行时检查）"; }
+    try {
+      const backup = await getExternalBackupStatus();
+      const state = backup.state === "ready" ? `文件夹备份：已开启（${backup.location ?? "已选择目录"}）`
+        : backup.state === "needs-permission" ? "文件夹备份：需要重新授权"
+          : backup.state === "disabled" ? "文件夹备份：尚未配置" : "文件夹备份：当前平台不支持，请使用 JSON 导出";
+      const last = backup.lastSuccessAt ? `；最近成功 ${new Date(backup.lastSuccessAt).toLocaleString("zh-CN")}` : "";
+      capabilities.textContent = `${notification}\n${state}${last}`;
+    } catch { capabilities.textContent = `${notification}\n文件夹备份：状态读取失败`; }
+  })();
+}
+
+function openFirstRunGuide(): void {
+  let choice = "example";
+  const blank = el("button", { class: "btn-primary", type: "button" }, "从空白开始") as HTMLButtonElement;
+  const importBtn = el("button", { class: "btn-ghost", type: "button", onClick: () => {
+    choice = "import"; m.close(); openDataModal();
+  } }, "导入已有备份");
+  const example = el("button", { class: "text-btn", type: "button", onClick: () => {
+    choice = "example"; m.close();
+    toast("示例仅用于熟悉界面，可在“我的 → 数据与备份”中一键清除。", { ms: 10000, action: { label: "设置备份", run: () => openDataModal() } });
+  } }, "看看示例");
+  blank.addEventListener("click", () => {
+    void (async () => {
+      blank.disabled = true;
+      if (await clearSampleData()) {
+        choice = "blank"; m.close();
+        toast("已从空白空间开始。建议现在设置独立备份。", { ms: 10000, action: { label: "设置备份", run: () => openDataModal() } });
+      } else blank.disabled = false;
+    })();
+  });
+  const body = el("div", { class: "form first-run-guide" },
+    el("div", { class: "hint" }, "Locado 不需要账号，任务只保存在当前数据空间。你可以从空白开始、导入已有备份，或先查看示例。"),
+    el("p", { class: "confirm-msg" }, "选择“从空白开始”会移除全部预置示例，保留收集箱；选择导入后，备份会替换当前示例。"));
+  const m = modal("开始使用 Locado", body, [example, importBtn, blank], () => {
+    try { localStorage.setItem("locado.onboarding.v1", choice); } catch { /* 忽略受限存储 */ }
+  });
+}
+
 /* ============ 主题 ============ */
 function applyTheme(dark: boolean): void {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -1718,22 +2023,31 @@ function applyTheme(dark: boolean): void {
 }
 
 /* ============ 装配 ============ */
-function render(): void { renderSidebar(); renderMain(); }
+function render(): void {
+  renderSidebar();
+  renderMain();
+  document.querySelector(".mobile-tabs")?.replaceWith(mobileTabs());
+}
 
 function buildShell(): void {
   const app = $("#app");
   app.append(
     el("div", { class: "layout" },
       el("aside", { class: "sidebar", id: "sidebar" }),
+      el("button", { class: "sidebar-scrim", type: "button", "aria-label": "关闭导航", onClick: () => setSidebarOpen(false) }),
       el("section", { class: "main" },
         el("div", { class: "topbar" },
+          el("button", { class: "icon-btn menu-btn", id: "menu-btn", type: "button", title: "打开导航", "aria-label": "打开导航", "aria-controls": "sidebar", "aria-expanded": "false", onClick: () => setSidebarOpen(!sidebarOpen) }, icon("menu")),
           el("h1", { id: "view-title" }, "今天"),
           el("span", { class: "sub", id: "view-sub" }),
           el("span", { class: "spacer" }),
-          el("button", { class: "icon-btn", id: "theme-btn", title: "深浅色", onClick: () => applyTheme(document.documentElement.dataset.theme !== "dark") }, icon("moon")),
+          el("button", { class: "icon-btn", id: "search-btn", type: "button", title: "搜索任务", "aria-label": "搜索任务", onClick: openSearchModal }, icon("search")),
+          el("button", { class: "install-btn", id: "install-btn", type: "button", title: "安装应用", hidden: isPWAInstalled(), onClick: openInstallGuide }, icon("download"), el("span", { class: "install-label" }, "安装")),
+          el("button", { class: "icon-btn", id: "theme-btn", type: "button", title: "深浅色", "aria-label": "深浅色", onClick: () => applyTheme(document.documentElement.dataset.theme !== "dark") }, icon("moon")),
         ),
         el("div", { class: "add-row", id: "add-row" }, elAddInput()),
         el("div", { class: "list", id: "list" }),
+        mobileTabs(),
       ),
     ),
   );
@@ -1794,6 +2108,15 @@ function renderUnsupportedData(error: UnsupportedSchemaVersionError): void {
 }
 
 async function boot(): Promise<void> {
+  let firstRun = false;
+  try { firstRun = localStorage.getItem(SNAPSHOT_KEY) == null && localStorage.getItem("locado.onboarding.v1") == null; } catch { /* 存储不可用时由 db.load 报告 */ }
+  setupInstallPrompt((available) => {
+    const button = document.querySelector<HTMLElement>("#install-btn");
+    if (!button) return;
+    button.classList.toggle("ready", available);
+    if (available) button.hidden = false;
+    else if (isPWAInstalled()) { button.hidden = true; toast("Locado 已安装，可从主屏幕或桌面打开"); }
+  });
   setupPWA(() => {
     toast("发现新版本，刷新即可更新，历史数据会保留。", {
       ms: 30000,
@@ -1815,6 +2138,18 @@ async function boot(): Promise<void> {
   });
   onStorageError((msg) => toast("⚠️ " + msg, { ms: 12000 }));
   onBackupError((msg) => toast(msg, { ms: 10000 }));
+  onAutoBackup((raw) => {
+    void writeExternalBackup(raw).then((result) => {
+      if (result === "written") { externalBackupWarningShown = false; return; }
+      if (result !== "needs-permission" || externalBackupWarningShown) return;
+      externalBackupWarningShown = true;
+      toast("文件夹自动备份需要重新授权。", { ms: 12000, action: { label: "去处理", run: () => openDataModal() } });
+    }).catch((error) => {
+      if (externalBackupWarningShown) return;
+      externalBackupWarningShown = true;
+      toast("文件夹自动备份失败：" + ((error as Error)?.message ?? error), { ms: 12000, action: { label: "检查备份", run: () => openDataModal() } });
+    });
+  });
   try { snap = await db.load(); }
   catch (error) {
     if (error instanceof UnsupportedSchemaVersionError) {
@@ -1826,6 +2161,12 @@ async function boot(): Promise<void> {
   buildShell();
   try { applyTheme(localStorage.getItem("locado.theme") === "dark"); } catch { /* ignore */ }
   render();
+  setSidebarOpen(false);
+  window.addEventListener("resize", () => setSidebarOpen(false));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && sidebarOpen) setSidebarOpen(false);
+  });
+  if (firstRun) openFirstRunGuide();
   recordUsage({ type: "open" });
   window.setInterval(tick, 1000);
   tick();
