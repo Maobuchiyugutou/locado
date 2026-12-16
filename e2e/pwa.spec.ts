@@ -15,7 +15,7 @@ test("冷安装后首次离线也能加载完整应用壳", async ({ page, conte
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.goto("/", { waitUntil: "networkidle" });
-  await expect(page.getByTitle("我的")).toBeVisible();
+  await expect(page.locator(".tray-btn[title='我的']")).toBeVisible();
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(async () => {
     if (!(await caches.keys()).includes("locado-shell-v6")) return false;
@@ -29,7 +29,7 @@ test("冷安装后首次离线也能加载完整应用壳", async ({ page, conte
   expect(await page.evaluate(() => caches.keys())).toEqual(["locado-shell-v6"]);
   await context.setOffline(true);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(page.getByTitle("我的")).toBeVisible();
+  await expect(page.locator(".tray-btn[title='我的']")).toBeVisible();
   const resources = await page.evaluate(() => performance.getEntriesByType("resource")
     .filter((entry) => entry.name.includes("/assets/"))
     .map((entry) => ({ url: entry.name, status: (entry as PerformanceResourceTiming & { responseStatus?: number }).responseStatus })));
@@ -63,7 +63,7 @@ test("旧快照迁移保留任务并创建迁移前保护备份", async ({ page 
     }
     return { schemaVersion: snapshot.schemaVersion, backups };
   }, { key: SNAPSHOT_KEY, prefix: BACKUP_PREFIX });
-  expect(result.schemaVersion).toBe(2);
+  expect(result.schemaVersion).toBe(3);
   expect(result.backups.some((backup) => backup.reason === "before-migration" && backup.raw.includes("旧快照任务"))).toBe(true);
 });
 
@@ -95,7 +95,7 @@ test("JSON 恢复替换当前数据前创建恢复前保护备份", async ({ pag
   const restored = structuredClone(original);
   restored.tasks = [{ ...original.tasks[0], id: "restored-task", title: "来自备份的任务" }];
 
-  await page.getByTitle("我的").click();
+  await page.locator(".tray-btn[title='我的']").click();
   await page.getByTitle("数据与备份").click();
   await page.locator('input[accept=".json"]').setInputFiles({
     name: "restore.json",
