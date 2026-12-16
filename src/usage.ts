@@ -8,6 +8,10 @@ export interface UsageDay {
   completed: number;
   quickAdds: number;
   quickAddClean: number;
+  quickAddPostEdited: number;
+  searches: number;
+  backupConfigurations: number;
+  installs: number;
 }
 
 export interface UsageData {
@@ -19,11 +23,21 @@ export interface UsageData {
 }
 
 export type UsageEvent =
-  | { type: "open" | "create" | "complete" | "export" }
+  | { type: "open" | "create" | "complete" | "export" | "quick-add-post-edit" | "search-open" | "backup-configured" | "install" }
   | { type: "quick-add"; clean: boolean };
 
 function emptyDay(): UsageDay {
-  return { opens: 0, created: 0, completed: 0, quickAdds: 0, quickAddClean: 0 };
+  return {
+    opens: 0,
+    created: 0,
+    completed: 0,
+    quickAdds: 0,
+    quickAddClean: 0,
+    quickAddPostEdited: 0,
+    searches: 0,
+    backupConfigurations: 0,
+    installs: 0,
+  };
 }
 
 export function emptyUsage(now = Date.now()): UsageData {
@@ -65,6 +79,10 @@ export function normalizeUsage(raw: unknown, now = Date.now()): UsageData {
         completed: count(day.completed),
         quickAdds,
         quickAddClean: Math.min(quickAdds, count(day.quickAddClean)),
+        quickAddPostEdited: count(day.quickAddPostEdited),
+        searches: count(day.searches),
+        backupConfigurations: count(day.backupConfigurations),
+        installs: count(day.installs),
       }]);
     }
   }
@@ -92,7 +110,10 @@ export function applyUsageEvent(data: UsageData, event: UsageEvent, now = Date.n
   else if (event.type === "quick-add") {
     day.quickAdds += 1;
     if (event.clean) day.quickAddClean += 1;
-  }
+  } else if (event.type === "quick-add-post-edit") day.quickAddPostEdited += 1;
+  else if (event.type === "search-open") day.searches += 1;
+  else if (event.type === "backup-configured") day.backupConfigurations += 1;
+  else if (event.type === "install") day.installs += 1;
   next.days[key] = day;
   return next;
 }
@@ -124,6 +145,7 @@ export function summarizeUsage(data: UsageData, now = Date.now()) {
   const total = (field: keyof UsageDay) => days.reduce((sum, day) => sum + day[field], 0);
   const quickAdds = total("quickAdds");
   const quickAddClean = total("quickAddClean");
+  const quickAddPostEdited = total("quickAddPostEdited");
 
   let streakDays = 0;
   const today = data.days[dayKey(dayAt(now, 0))];
@@ -164,7 +186,11 @@ export function summarizeUsage(data: UsageData, now = Date.now()) {
     exports: data.exports,
     quickAdds,
     quickAddClean,
-    quickAddCleanRate: quickAdds ? quickAddClean / quickAdds : null,
+    quickAddPostEdited,
+    quickAddCleanRate: quickAdds ? Math.max(0, quickAddClean - quickAddPostEdited) / quickAdds : null,
+    searches: total("searches"),
+    backupConfigurations: total("backupConfigurations"),
+    installs: total("installs"),
     last7,
     weeklyGoalMet: last7.openDays >= 2 && last7.completed >= 3,
     activity,

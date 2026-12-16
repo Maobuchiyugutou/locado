@@ -222,10 +222,15 @@ function detectTags(text: string): TagsHit {
 
 interface PriorityHit { value: Priority; hit: string | null; }
 function detectPriority(text: string): PriorityHit {
+  const values: Record<string, Priority> = {
+    高: 5, 中: 3, 低: 1, 无: 0,
+    重要: 3, 紧急: 1, 重要且紧急: 5, 高优先: 5, 中优先: 3, 低优先: 1, 不重要不紧急: 0,
+  };
   const m = text.match(/(高|中|低|无)\s*优先级|优先级\s*[:：]?\s*(高|中|低|无)/);
-  if (!m) return { value: 0, hit: null };
-  const values: Record<string, Priority> = { 高: 5, 中: 3, 低: 1, 无: 0 };
-  return { value: values[m[1] ?? m[2]], hit: m[0] };
+  if (m) return { value: values[m[1] ?? m[2]], hit: m[0] };
+  const natural = text.match(/(?<![\p{L}\p{N}])(不重要不紧急|重要且紧急|高优先|中优先|低优先|重要|紧急)(?![\p{L}\p{N}])/u);
+  if (!natural) return { value: 0, hit: null };
+  return { value: values[natural[1]], hit: natural[0] };
 }
 
 interface RecurrenceHit {
@@ -246,22 +251,22 @@ function detectRecurrence(text: string): RecurrenceHit {
     }
   };
 
-  collect(new RegExp(`完成后\\s*(${NUM})\\s*天`, "g"), (m) => {
+  collect(new RegExp(`完成后\\s*(${NUM})\\s*天(?:\\s*(?:重复|循环))?`, "g"), (m) => {
     const rule = normalizeRecurrence({ kind: "afterCompletion", days: cnToNum(m[1]) });
     return rule ? { rule } : null;
   });
-  collect(new RegExp(`每年\\s*(${NUM})\\s*月\\s*(${NUM})\\s*[日号]`, "g"), (m) => {
+  collect(new RegExp(`每年\\s*(${NUM})\\s*月\\s*(${NUM})\\s*([日号])(?:\\s*(?:重复|循环))?`, "g"), (m) => {
     const month = cnToNum(m[1]), day = cnToNum(m[2]);
     const rule = normalizeRecurrence({ kind: "yearly", month, day });
-    return rule ? { rule, fallbackText: `${m[1]}月${m[2]}${m[0].slice(-1)}` } : null;
+    return rule ? { rule, fallbackText: `${m[1]}月${m[2]}${m[3]}` } : null;
   });
-  collect(/每月(?:最后一天|月末)|(?<!每)月末/g, () => ({ rule: { kind: "monthly", day: "last" } }));
-  collect(new RegExp(`每月\\s*(${NUM})\\s*([日号])`, "g"), (m) => {
+  collect(/(?:每月(?:最后一天|月末)|(?<!每)月末)(?:\s*(?:重复|循环))?/g, () => ({ rule: { kind: "monthly", day: "last" } }));
+  collect(new RegExp(`每月\\s*(${NUM})\\s*([日号])(?:\\s*(?:重复|循环))?`, "g"), (m) => {
     const day = cnToNum(m[1]);
     const rule = normalizeRecurrence({ kind: "monthly", day });
     return rule ? { rule, fallbackText: `${m[1]}${m[2]}` } : null;
   });
-  collect(/每(?:周|星期|礼拜)\s*([一二三四五六天日](?:(?:\s*[、,，]\s*)(?:周|星期|礼拜)?\s*[一二三四五六天日])*)/g, (m) => {
+  collect(/每(?:周|星期|礼拜)\s*([一二三四五六天日](?:(?:\s*[、,，]\s*)(?:周|星期|礼拜)?\s*[一二三四五六天日])*)(?:\s*(?:重复|循环))?/g, (m) => {
     const next = text[(m.index ?? 0) + m[0].length];
     if (next && /[一二三四五六天日]/.test(next)) { blocked.push(m[0]); return null; }
     const names: Record<string, number> = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
@@ -270,7 +275,7 @@ function detectRecurrence(text: string): RecurrenceHit {
     const rule = normalizeRecurrence({ kind: "weekly", weekdays });
     return rule ? { rule, fallbackText: weekdays.length === 1 ? `周${parts[0]}` : undefined } : null;
   });
-  collect(/每天|每日/g, () => ({ rule: { kind: "daily" } }));
+  collect(/(?:每天|每日)(?:\s*(?:重复|循环))?/g, () => ({ rule: { kind: "daily" } }));
 
   if (hits.length !== 1) return { rule: null, hit: null, multiple: hits.length > 1, blocked };
   return { ...hits[0], multiple: false, blocked };

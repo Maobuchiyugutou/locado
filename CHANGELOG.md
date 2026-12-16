@@ -4,6 +4,23 @@ Notable changes to Locado are documented here. The format is based on [Keep a Ch
 
 ## [Unreleased]
 
+### Added
+
+- Global task search, platform-specific PWA install guidance, first-run backup guidance, and optional automatic backups to a user-selected local folder.
+- Mobile single-column navigation, labeled core-module controls, and one-click sample-data cleanup with restore protection.
+- First-run blank/import/example choices, a unified My area for workspace and platform status, and local counters for search, installs, backup setup, and post-save Quick Add corrections.
+- Timestamped external backups with five-file rotation and read-back verification; Tauri uses atomic replacement and persisted directory scopes.
+
+### Changed
+
+- Unify priority and Eisenhower quadrants on one canonical field with schema v3 migration and protection backups.
+- Consolidate mobile navigation into Today, Plan, Habits, Focus, and My; Today now aggregates habit and focus state.
+
+### Fixed
+
+- Quick Add now understands standalone Chinese importance/urgency terms and recurrence suffixes without leaving parsed words in titles.
+- Seed habits and onboarding subtasks no longer contain fabricated completion progress; reminder limits and habit weekdays are visible in the UI.
+
 ## [0.3.0] - 2026-11-18
 
 ### Added

@@ -285,3 +285,76 @@ test("Quick Add 取消重复可恢复单次日期或清除推导日期", () => {
     assert.equal(noExplicitDate.title, "提交周报 下周一");
   });
 });
+
+test("Quick Add 支持独立自然优先级词且保留普通文本", () => {
+  const cases = [
+    ["重要 写周报", 3, "写周报", "重要"],
+    ["写周报 紧急", 1, "写周报", "紧急"],
+    ["重要且紧急，写周报", 5, "写周报", "重要且紧急"],
+    ["写周报，高优先", 5, "写周报", "高优先"],
+    ["中优先 写周报", 3, "写周报", "中优先"],
+    ["写周报 低优先", 1, "写周报", "低优先"],
+    ["不重要不紧急 写周报", 0, "写周报", "不重要不紧急"],
+  ];
+  for (const [input, priority, title, hit] of cases) {
+    const result = parseTask(input);
+    assert.equal(result.priority, priority, input);
+    assert.equal(result.prioritySpecified, true, input);
+    assert.equal(result.title, title, input);
+    assert.equal(result.parts.find((part) => part.kind === "priority")?.text, hit, input);
+  }
+
+  for (const input of ["拜访重要客户", "这件事很紧急"]) {
+    const result = parseTask(input);
+    assert.equal(result.priority, 0, input);
+    assert.equal(result.prioritySpecified, false, input);
+    assert.equal(result.title, input, input);
+  }
+});
+
+test("Quick Add 组合场景清理自然优先级和重复后缀", () => {
+  withNow(new Date("2026-10-29T08:00:00"), () => {
+    const result = parseTask("明天下午3点提醒我提交季度复盘 #工作 重要 每周一重复");
+    assert.equal(result.title, "提交季度复盘");
+    assert.equal(result.priority, 3);
+    assert.equal(result.prioritySpecified, true);
+    assert.equal(result.projectName, "工作");
+    assert.deepEqual(result.recurrence, { kind: "weekly", weekdays: [1] });
+    assert.equal(dateKey(result.dueDate), "2026-10-30");
+    assert.equal(new Date(result.dueDate).getHours(), 15);
+    assert.equal(result.parts.find((part) => part.kind === "priority")?.text, "重要");
+    assert.equal(result.parts.find((part) => part.kind === "recurrence")?.text, "每周一重复");
+
+    const corrected = applyQuickAddCorrections(result, new Set(["priority"]));
+    assert.equal(corrected.priority, 0);
+    assert.equal(corrected.prioritySpecified, false);
+    assert.equal(corrected.title, "提交季度复盘 重要");
+    assert.deepEqual(corrected.recurrence, result.recurrence);
+  });
+});
+
+test("Quick Add 现有重复规则支持重复和循环后缀", () => {
+  withNow(new Date("2026-10-29T08:00:00"), () => {
+    const cases = [
+      ["每天重复 背单词", { kind: "daily" }, "背单词", "每天重复"],
+      ["每周一循环 提交周报", { kind: "weekly", weekdays: [1] }, "提交周报", "每周一循环"],
+      ["每月5日重复 还款", { kind: "monthly", day: 5 }, "还款", "每月5日重复"],
+      ["每月最后一天循环 总结", { kind: "monthly", day: "last" }, "总结", "每月最后一天循环"],
+      ["月末循环 总结", { kind: "monthly", day: "last" }, "总结", "月末循环"],
+      ["每年3月5日重复 纪念", { kind: "yearly", month: 3, day: 5 }, "纪念", "每年3月5日重复"],
+      ["完成后3天循环 浇水", { kind: "afterCompletion", days: 3 }, "浇水", "完成后3天循环"],
+    ];
+    for (const [input, recurrence, title, hit] of cases) {
+      const result = parseTask(input);
+      assert.deepEqual(result.recurrence, recurrence, input);
+      assert.equal(result.title, title, input);
+      assert.equal(result.parts.find((part) => part.kind === "recurrence")?.text, hit, input);
+    }
+
+    assert.equal(parseTask("每月5日重复 还款").parts.find((part) => part.kind === "recurrence").fallbackDate.text, "5日");
+    assert.equal(parseTask("每年3月5日重复 纪念").parts.find((part) => part.kind === "recurrence").fallbackDate.text, "3月5日");
+    const corrected = applyQuickAddCorrections(parseTask("每天重复 背单词"), new Set(["recurrence"]));
+    assert.equal(corrected.recurrence, null);
+    assert.equal(corrected.title, "背单词 每天重复");
+  });
+});

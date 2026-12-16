@@ -4,7 +4,7 @@
 
 Locado 是一个本地优先的待办工具，用于规划任务、培养习惯和专注工作。支持自然语言创建任务、灵活的整理方式和可安装的离线 PWA，无需账号、遥测或后端服务。
 
-[![CI](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml)
+[![CI](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml/badge.svg)](https://github.com/Maobuchiyugutou/locado/actions/workflows/ci.yml)
 [![在线 Demo](https://img.shields.io/badge/在线_Demo-打开即用-c15f3c?logo=githubpages)](https://maobuchiyugutou.github.io/locado/)
 [![Version](https://img.shields.io/github/v/tag/Maobuchiyugutou/locado?sort=semver&label=version)](https://github.com/Maobuchiyugutou/locado/tags)
 [![许可证: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -20,11 +20,11 @@ Locado 是一个本地优先的待办工具，用于规划任务、培养习惯�
 
 - **自然语言 Quick Add**：一句话识别日期、时间、清单、标签、优先级、提醒和重复规则，保存前可逐项检查并修正。
 - **灵活整理任务**：管理清单、子任务、备注和置顶，支持每天、每周、每月、每年及完成后若干天的重复规则。
-- **实用的规划视图**：提供今天、最近 7 天、日历、自定义筛选器和可拖拽的四象限。
+- **实用的规划视图**：提供今天、最近 7 天、日历、自定义筛选器、可拖拽的四象限，以及覆盖标题、备注和子任务的全局搜索。
 - **习惯与专注**：每日习惯打卡，番茄钟可关联任务，并在刷新后恢复运行或暂停状态。
-- **本地优先 PWA**：支持离线使用、浅色/深色主题和键盘导航，无需账号，不收集遥测数据。
+- **本地优先 PWA**：支持离线使用、应用内安装引导、移动端“今天／计划／习惯／专注／我的”导航、浅色/深色主题和键盘导航，无需账号，不收集遥测数据。
 - **本机使用统计**：查看活跃天数、任务完成、Quick Add 识别质量和近 30 天活动；只保存每日计数，不记录任务内容。
-- **数据可迁移**：支持滴答清单 CSV 导入、JSON 导出，以及最新 5 份本地备份的预览与恢复。
+- **数据可迁移**：支持滴答清单 CSV 导入、JSON 导出、最新 5 份本地备份的预览与恢复，以及可选的本地文件夹自动备份。
 
 ## 快速开始
 
@@ -63,7 +63,7 @@ bash scripts/run-linux.sh
 
 Locado 将数据保存在浏览器或 Tauri WebView 的 `localStorage` 中，不会把任务数据上传到服务器。
 
-- 定期通过 **导入 / 导出** 单独导出 JSON 备份。5 份自动备份仍在同一本地存储中，不能替代独立导出的副本。
+- 定期通过 **我的 → 数据与备份** 单独导出 JSON。5 份本机自动备份仍在同一本地存储中，不能替代独立副本；也可选择本地文件夹，每次写入带时间戳的 JSON、读回校验并保留最近 5 份。浏览器文件夹备份依赖 File System Access API，不支持的浏览器请使用 JSON 导出。备份为未加密 JSON，选择网盘同步目录时可能按该服务规则离开本机。
 - 本地运行时请固定使用 `http://localhost:1420`。浏览器数据按 origin 隔离，更换主机名或端口会使用不同的数据空间；清理站点数据或更换浏览器前请先导出。
 - 浏览器/PWA 与桌面端的数据空间相互独立，可通过 JSON 导出和导入迁移。
 - 提醒只在 Locado 运行时检查。关闭应用后不再检查提醒，当前不提供后台常驻通知服务。

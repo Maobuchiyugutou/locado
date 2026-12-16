@@ -1,5 +1,5 @@
 // 数据模型 —— 对齐滴答清单的核心概念,但保持精简、可本地化。
-// priority 沿用滴答的取值:0 无 / 1 低 / 3 中 / 5 高(便于将来导入数据对齐)。
+// priority 是运行时唯一的四象限事实源：0=不重要不紧急、1=紧急不重要、3=重要不紧急、5=重要且紧急。
 
 export type Priority = 0 | 1 | 3 | 5;
 
@@ -36,8 +36,8 @@ export interface Task {
   title: string;
   note: string;
   priority: Priority;
-  important?: boolean; // 四象限手工分类;缺省时按原优先级映射
-  urgent?: boolean;
+  important?: boolean; // 仅限旧数据迁移；运行时由 priority 推导
+  urgent?: boolean; // 仅限旧数据迁移；运行时由 priority 推导
   completed: boolean;
   completedAt: number | null;
   dueDate: number | null; // epoch ms;null 表示无日期
