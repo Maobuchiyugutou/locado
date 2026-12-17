@@ -69,7 +69,7 @@ test("v2 冲突四象限字段迁移为 v3 priority 并保留原文", async ({ p
 
 test("周规则编辑持久化且拒绝清空全部星期", async ({ page }) => {
   await page.goto("/", { waitUntil: "networkidle" });
-  await page.locator(".add-input").fill("周规则任务 明天");
+  await page.locator(".add-input").fill("周规则任务 今天");
   await page.locator(".add-input").press("Enter");
   await page.locator(".task-title", { hasText: "周规则任务" }).click();
   await page.getByRole("button", { name: "重复", exact: true }).click();
