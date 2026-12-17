@@ -66,3 +66,29 @@ test("v2 冲突四象限字段迁移为 v3 priority 并保留原文", async ({ p
   expect(result.migrations[0].schemaVersion).toBe(2);
   expect(result.migrations[0].tasks[0].priority).toBe(5);
 });
+
+test("周规则编辑持久化且拒绝清空全部星期", async ({ page }) => {
+  await page.goto("/", { waitUntil: "networkidle" });
+  await page.locator(".add-input").fill("周规则任务 明天");
+  await page.locator(".add-input").press("Enter");
+  await page.locator(".task-title", { hasText: "周规则任务" }).click();
+  await page.getByRole("button", { name: "重复", exact: true }).click();
+  await page.getByRole("option", { name: "每周", exact: true }).click();
+
+  const readRule = () => page.evaluate(() => JSON.parse(localStorage.getItem("locado.snapshot.v1") ?? "null")
+    .tasks.find((task: { title: string }) => task.title === "周规则任务")?.recurrence);
+  await expect.poll(async () => (await readRule())?.kind).toBe("weekly");
+  await expect(page.locator(".recurrence-editor .chk-row button")).toHaveCount(7);
+  await expect(page.locator(".recurrence-editor .chk-row button[aria-pressed='true']")).toHaveCount(1);
+  const before = await readRule();
+
+  await page.getByRole("button", { name: "关闭弹窗" }).click();
+  await page.locator(".task-title", { hasText: "周规则任务" }).click();
+  await expect(page.locator(".recurrence-editor .chk-row button")).toHaveCount(7);
+  await expect(page.locator(".recurrence-editor .chk-row button[aria-pressed='true']")).toHaveCount(1);
+
+  await page.locator(".recurrence-editor .chk-row button[aria-pressed='true']").click();
+  await expect(page.locator(".toast-box")).toContainText("每周至少选择一天");
+  await expect(page.locator(".recurrence-editor .chk-row button[aria-pressed='true']")).toHaveCount(1);
+  expect(await readRule()).toEqual(before);
+});
