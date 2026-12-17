@@ -8,7 +8,8 @@ import {
   sendNotification,
 } from "@tauri-apps/plugin-notification";
 import { flushAutoBackup, listBackups, onAutoBackup, onBackupError, readBackupSnapshot } from "./backups";
-import { assertSnapshotImport, getDB, normalizeSnapshot, onStorageError, SNAPSHOT_KEY, uid } from "./db";
+import { createDataTransfer } from "./data-transfer";
+import { assertSnapshotImport, getDB, onStorageError, SNAPSHOT_KEY, uid } from "./db";
 import { INBOX_ID, SAMPLE_IDS } from "./seed";
 import { chooseExternalBackupFolder, disableExternalBackup, getExternalBackupStatus, isExternalBackupSupported, writeExternalBackup } from "./external-backup";
 import { FOCUS_STORAGE_KEY, focusRecordId, idleFocus, parseFocusState, serializeFocusState, type FocusState } from "./focus";
@@ -1230,6 +1231,20 @@ async function flushSaves(): Promise<boolean> {
   });
 }
 
+const { download, importCsvText, restoreWithProtection } = createDataTransfer({
+  db,
+  parseCsv: importFromTickTickCsv,
+  setSnapshot: (snapshot) => { snap = snapshot; },
+  flushSaves,
+  persist,
+  closeDetail,
+  render,
+  recordExport: () => recordUsage({ type: "export" }),
+  isTauri,
+  saveDialog,
+  writeTextFile,
+});
+
 function flushPersistence(): void {
   void flushSaves();
   persistFocus();
@@ -1594,79 +1609,6 @@ function openFilterEditor(existing?: Filter): void {
   foot.push(saveBtn);
 
   const m = modal(isNew ? "新建筛选器" : "编辑筛选器", body, foot);
-}
-
-async function download(name: string, text: string): Promise<void> {
-  if (isTauri()) {
-    const path = await saveDialog({
-      defaultPath: name,
-      filters: [{ name: "JSON", extensions: ["json"] }],
-    });
-    if (path) {
-      await writeTextFile(path, text);
-      recordUsage({ type: "export" });
-    }
-    return;
-  }
-  const blob = new Blob([text], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  recordUsage({ type: "export" });
-}
-
-async function importCsvText(text: string): Promise<{ tasks: number; projects: number; tags: number; warnings: string[] }> {
-  const res = importFromTickTickCsv(text);
-  const warnings = [...res.warnings];
-  if (!(await flushSaves())) throw new Error("当前修改未保存，已取消导入");
-  snap = await db.reload();
-
-  // 同名清单/标签复用已有的,避免重复导入产生一堆副本。
-  const projByName = new Map(snap.projects.map((p) => [p.name, p.id] as [string, string]));
-  const projectMap = new Map<string, string>();
-  let newProjects = 0;
-  for (const p of res.projects) {
-    const hit = projByName.get(p.name);
-    if (hit) projectMap.set(p.id, hit);
-    else {
-      snap.projects.push(p); projByName.set(p.name, p.id); projectMap.set(p.id, p.id); newProjects++;
-    }
-  }
-
-  const tagByName = new Map(snap.tags.map((t) => [t.name, t.id] as [string, string]));
-  const tagMap = new Map<string, string>();
-  let newTags = 0;
-  for (const t of res.tags) {
-    const hit = tagByName.get(t.name);
-    if (hit) tagMap.set(t.id, hit);
-    else {
-      snap.tags.push(t); tagByName.set(t.name, t.id); tagMap.set(t.id, t.id); newTags++;
-    }
-  }
-
-  let orphan = 0;
-  for (const t of res.tasks) {
-    const pid = projectMap.get(t.projectId);
-    if (pid) t.projectId = pid; else { t.projectId = INBOX_ID; orphan++; }
-    t.tags = t.tags.map((id) => tagMap.get(id)).filter((x): x is string => !!x);
-    snap.tasks.push(t);
-  }
-  if (orphan) warnings.push(`${orphan} 个任务未找到所属清单,已放入收集箱`);
-
-  if (!(await persist(() => db.replaceAll(snap)))) throw new Error("导入未保存，已恢复原数据");
-  return { tasks: res.tasks.length, projects: newProjects, tags: newTags, warnings };
-}
-
-async function restoreWithProtection(data: Record<string, unknown>): Promise<{ snap: Snapshot; warnings: string[] }> {
-  assertSnapshotImport(data);
-  const { snap: restored, warnings } = normalizeSnapshot(data);
-  if (!(await flushSaves())) throw new Error("当前修改未保存，已取消恢复");
-  if (!(await persist(() => db.replaceAll(restored)))) throw new Error("恢复未保存，已保留原数据");
-  closeDetail(false);
-  snap = restored;
-  render();
-  return { snap: restored, warnings };
 }
 
 function openSearchModal(ev?: Event): void {
